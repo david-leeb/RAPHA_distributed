@@ -1,0 +1,66 @@
+# Mac
+**/.DS_Store
+
+# Windows
+Thumbs.db
+
+# WebStorm
+.idea/
+
+# vi
+*~
+
+# General
+logs/
+results*
+data
+experiments
+data_cache
+wstacks
+*.log
+*.err
+*.out
+
+# Python
+**/__pycache__/
+*.py[cod]
+*.ipynb
+
+# Data
+*.mat
+*.fits
+*.zip
+*.tar.gz
+*.pdf
+*.png
+*.txt
+*.onnx
+*.csv
+*.json
+*.tar
+*.pt
+*.npz
+
+# Nsys
+nsys_bin
+*.sqlite
+*.nsys-rep
+
+# WSCLEAN
+*.MS
+
+# MATLAB
+*.asv
+*.prf
+*.p12
+*.pem
+
+# Exception
+!airi_denoisers/shelf*.csv
+!data/3c353_gdth.fits
+!data/3c353_meas_dt_1_seed_0.mat
+!config/example.json
+!config/3C273_central_16chs_512.json
+!requirements.txt
+!tutorial_airi_python.ipynb
+!tutorial_usara_python.ipynb

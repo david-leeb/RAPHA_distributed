@@ -1,0 +1,72 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: mrop-profile-imager-
+  labels:
+    kueue.x-k8s.io/queue-name: eidf018ns-user-queue
+    eidf/user: s2908448-aspp
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 120
+  template:
+    metadata:
+      labels:
+        eidf/user: s2908448-aspp
+    spec:
+      restartPolicy: Never
+      securityContext:
+        fsGroup: 3607
+      containers:
+      - name: python-worker
+        stdin: true
+        image: davidleeb24/mrop:v6
+        imagePullPolicy: Always
+        command: ["/bin/bash", "-c"]
+        args:
+        - |
+          cd /mnt/pvc/diss/Small-scale-RI-imaging-mrop
+          export PATH="$(pwd)/nsys_bin/opt/nvidia/nsight-systems-cli/2026.2.1/target-linux-x64:$PATH"
+          mkdir -p logs_profiling
+          RUN_TIME=$(date +%Y%m%d_%H%M%S)
+          LOG_FILE="logs_profiling/profiling_run_${RUN_TIME}.log"
+          
+          # --- PROFILE MROP IMAGING ---
+          echo -e "\n=== Starting Profiling: MROP Config ===" >> "$LOG_FILE" 2>&1
+          nsys profile \
+            --trace=cuda,nvtx \
+            --sample=none \
+            --cpuctxsw=none \
+            --cuda-memory-usage=true \
+            --output="logs_profiling/nsys_mrop_${RUN_TIME}" \
+            --force-overwrite=true \
+            torchrun --nproc_per_node=4 run_imager_combined.py -c "config/meerkat_debug.json" >> "$LOG_FILE" 2>&1
+        resources:
+          requests:
+            cpu: 64
+            memory: '128Gi'
+          limits:
+            cpu: 64
+            memory: '128Gi'
+            nvidia.com/gpu: 4
+        volumeMounts:
+          - mountPath: /mnt/pvc
+            name: volume
+          - mountPath: /mnt/shared
+            name: volume2
+          - mountPath: /dev/shm
+            name: dshm
+      imagePullSecrets:
+        - name: eidfreg
+      volumes:
+        - name: volume
+          persistentVolumeClaim:
+            claimName: s2908448-aspp-pvc
+        - name: volume2
+          persistentVolumeClaim:
+            claimName: mlas-shared-pvc
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Gi
+      nodeSelector:
+        nvidia.com/gpu.product: NVIDIA-H100-80GB-HBM3
