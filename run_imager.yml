@@ -24,12 +24,12 @@ spec:
         command: ["/bin/bash", "-c"]
         args:
         - |
-          cd /mnt/pvc/diss/Small-scale-RI-imaging-mrop
+          cd /mnt/pvc/diss/RAPHA_distributed
           mkdir -p logs
           LOG_FILE="logs/output_$(date +%Y%m%d_%H%M%S).log"
           
-          echo -e "\n=== Starting MROP Imaging ===" >> "$LOG_FILE" 2>&1
-          python run_imager_combined.py -c "config/meerkat_central_220chs_4096_mrop.json" >> "$LOG_FILE" 2>&1
+          echo -e "\n=== Starting RAPHA Imaging ===" >> "$LOG_FILE" 2>&1
+          torchrun --standalone --nproc_per_node=4 run_imager.py -c "config/meerkat_4096_220ch_mrop.json" >> "$LOG_FILE" 2>&1
         resources:
           requests:
             cpu: 64

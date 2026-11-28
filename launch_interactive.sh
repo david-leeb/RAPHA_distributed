@@ -26,4 +26,4 @@ done
 
 echo "Pod found: $POD"
 echo "Accessing pod..."
-kubectl exec --stdin --tty "$POD" -- /bin/bash -c "cd /mnt/pvc/diss/Small-scale-RI-imaging-mrop && exec bash"
+kubectl exec --stdin --tty "$POD" -- /bin/bash -c "cd /mnt/pvc/diss/RAPHA_distributed && exec bash"

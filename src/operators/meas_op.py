@@ -14,6 +14,10 @@ class MeasOp(ABC):
     """
 
     def __init__(self, img_size, real_flag=True, device=None, dtype=torch.float, cal_time=False):
+        """
+        Initialize the measurement operator: image size, real flag, device and precision
+        (the measurements use the matching complex type).
+        """
         self._img_size = img_size
         self._real_flag = real_flag
         self._dtype = dtype
@@ -29,6 +33,7 @@ class MeasOp(ABC):
 
     @torch.no_grad()
     def time_decorator(self, func):
+        """Wrap func to print its run time."""
         import time
 
         @wraps(func)
@@ -43,6 +48,7 @@ class MeasOp(ABC):
 
     @torch.no_grad()
     def conditional_decorator(self, decorator, condition):
+        """Apply decorator only if condition is True."""
         def wrapper(func):
             if condition:
                 return decorator(func)

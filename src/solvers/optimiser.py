@@ -7,7 +7,7 @@ from typing import Any
 import torch
 import numpy as np
 
-from ..ri_measurement_operator.pysrc.measOperator import MeasOp
+from ..operators.meas_op import MeasOp
 
 
 class Optimiser(ABC):

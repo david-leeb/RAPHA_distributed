@@ -17,14 +17,17 @@ from .wavelets_custom import (
 
 @torch.compile
 def _primal_update_inplace(result, x, recon):
+    """Positivity: result = max(x - recon, 0) (compiled, in place)."""
     result.copy_(torch.clamp(x - recon, min=0.0))
 
 @torch.compile
 def _compute_norm_l2(val, result, x):
+    """val = ||result - x||^2 (compiled, in place)."""
     val.copy_(torch.sum((result - x) ** 2))
 
 @torch.compile
 def _fused_1d_dual_update(dual_1d, psit_1d, weights_1d, sfth_val, norm_acc):
+    """Dual update with weighted soft-thresholding and weighted l1 norm in one compiled kernel."""
     tmp = dual_1d + psit_1d
     threshold = sfth_val * weights_1d
     # Fused soft-thresholding
@@ -36,6 +39,7 @@ WaveletCoeff = List[Union[torch.Tensor, Tuple[torch.Tensor, torch.Tensor, torch.
 WaveletDictCoeff = List[Union[WaveletCoeff, torch.Tensor]]
 
 def assign_bases(bases, world_size):
+    """Greedy assignment of the wavelet bases to the ranks, balanced by filter length."""
     cost = {b: (1 if b == "dirac" else pywt.Wavelet(b).dec_len) for b in bases}
     load = [0] * world_size
     owned = [[] for _ in range(world_size)]
@@ -68,6 +72,10 @@ class ProxOpSARAPos(ProxOp):
         world_size: int = 1,
         verbose: bool = True,
     ) -> None:
+        """
+        Initialize the SARA prox: wavelet dictionary (bases distributed over the ranks),
+        dual variables, thresholds and stopping parameters of the inner dual forward-backward.
+        """
         assert device.type == "cuda", "ProxOpSARAPos requires a CUDA device."
         super().__init__(device=device, dtype=dtype)
 
@@ -352,7 +360,14 @@ class ProxOpSARAPos(ProxOp):
         torch.cat(flat_weight_views, dim=0, out=self._weights_1d)
 
         self._graph = None  # Graph must be recaptured because weights changed
-        
+
+    def reset(self) -> None:
+        """
+        Set the dual variables to zero, i.e. forget the warm start of previous calls
+        (in place, the captured CUDA graphs stay valid).
+        """
+        self._dual_1d.zero_()
+
     def get_l1_norm(self) -> float:
         """
         Gets the latest l1 norm.

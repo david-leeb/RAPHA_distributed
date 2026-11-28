@@ -15,6 +15,7 @@ from ptwt.constants import Wavelet
 Schedule = List[Tuple[int, int, int, int]]  # (padl, padr, padt, padb) per level
 
 def _build_schedules(img_size: Tuple[int, int], filt_len: int, level: int) -> Tuple[Schedule, Schedule]:
+    """Padding (forward) and cropping (reconstruction) of every decomposition level."""
     h, w = img_size
     shapes = [(h, w)]
     fwd_schedule: Schedule = []
@@ -42,6 +43,7 @@ def _build_schedules(img_size: Tuple[int, int], filt_len: int, level: int) -> Tu
     return fwd_schedule, crop_schedule
 
 def _resolve_level(img_size: Tuple[int, int], wavelet: Union[Wavelet, str], level: Optional[int]) -> int:
+    """Decomposition level: the given one, or the maximum level for this image size and wavelet."""
     if level is not None:
         return level
     return pywt.dwtn_max_level([img_size[0], img_size[1]], wavelet)
@@ -53,6 +55,7 @@ def prepare_wavedec2_new(
     dtype: torch.dtype,
     level: Optional[int] = None,
 ):
+    """Precompute filters and padding schedule of the 2D wavelet decomposition."""
     dec_lo, dec_hi, _, _ = _get_filter_tensors(wavelet, flip=True, device=device, dtype=dtype)
     dec_lo_1d = dec_lo.squeeze()
     dec_hi_1d = dec_hi.squeeze()
@@ -71,6 +74,7 @@ def prepare_waverec2_new(
     dtype: torch.dtype,
     level: int,
 ):
+    """Precompute filters and cropping schedule of the 2D wavelet reconstruction."""
     _, _, rec_lo, rec_hi = _get_filter_tensors(wavelet, flip=False, device=device, dtype=dtype)
     rec_lo_1d = rec_lo.squeeze()
     rec_hi_1d = rec_hi.squeeze()
@@ -87,6 +91,7 @@ def wavedec2_new(
     w_dec_height: torch.Tensor,
     fwd_schedule: Schedule,
 ) -> List[torch.Tensor]:
+    """2D wavelet decomposition with precomputed filters and padding (see prepare_wavedec2_new)."""
     leading_shape = data.shape[:-2]
     result_lst: List[Tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = []
     res_ll = data.reshape(-1, 1, data.shape[-2], data.shape[-1])
@@ -120,6 +125,7 @@ def waverec2_new(
     w_rec_width: torch.Tensor,
     crop_schedule: Schedule,
 ) -> torch.Tensor:
+    """2D wavelet reconstruction with precomputed filters and cropping (see prepare_waverec2_new)."""
     leading_shape = coeffs[0].shape[:-2]
     res_ll = coeffs[0].reshape(-1, *coeffs[0].shape[-2:])
  

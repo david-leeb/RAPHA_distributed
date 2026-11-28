@@ -1,0 +1,81 @@
+[
+    {
+        "__comment": "Main",
+        "main": {
+            "src_name": "3C273",
+            "data_file": "./data/273-X08-dmog",
+            "result_path": "./results/3c273_1024_64ch_natural",
+            "algorithm": "usara",
+            "im_dim_x": 1024,
+            "im_dim_y": 1024,
+            "dl_shift": 0,
+            "dm_shift": 0,
+            "vis_remove": 17.7,
+            "im_pixel_size": [],
+            "superresolution": 1.87,
+            "nfreqs": 64,
+            "freq_num": 0,
+            "Q": 27,
+            "groundtruth": [],
+            "run_id": []
+        }
+    },
+    {
+        "__comment": "ROP",
+        "ROP": {
+            "ROP_type": "none",
+            "ROP_rv_type": "unitary",
+            "ROP_N_ratio": 1.0,
+            "ROP_epsilon_n": 1.0
+        }
+    },
+    {
+        "__comment": "General",
+        "flag": {
+            "flag_comment_1": "flags",
+            "flag_imaging": true,
+            "flag_data_weighting": false,
+            "verbose": true
+        },
+        "weighting": {
+            "weighting_comment_1": "imaging weights",
+            "weight_type": "natural",
+            "weight_robustness": 0
+        },
+        "spectral": {
+            "spectral_comment_1": "power-law sky spectrum x * (nu/nu0)^alpha: null, a fixed alpha, or \"auto\"",
+            "spectral_index": null,
+            "spectral_pilot_itr": 100,
+            "spectral_pilot_rounds": 3
+        },
+        "computing": {
+            "computing_comment_1": "computing resources",
+            "ncpus": [],
+            "meas_dtype": "single",
+            "prox_device": "cuda",
+            "prox_dtype": "single"
+        },
+        "nufft": {
+            "nufft_comment_1": "NUFFT and w-stacking",
+            "nufft_num_plans": "none",
+            "wstack_partition": "auto",
+            "wstack_cache": true
+        }
+    },
+    {
+        "__comment": "uSARA",
+        "usara": {
+            "usara_comment_1": "usara params",
+            "heu_reg_param_scale": 4.0
+        },
+        "usara_default": {
+            "usara_comment_2": "usara default params",
+            "im_min_itr": 10,
+            "im_max_itr": 3000,
+            "im_max_outer_itr": 20,
+            "im_var_tol": 1e-05,
+            "im_var_outer_tol": 0.0001,
+            "reweighting_save": false
+        }
+    }
+]

@@ -1,5 +1,5 @@
 """
-Forward-backward algorithm
+Forward-backward algorithm, distributed over several GPUs
 """
 import os
 from typing import Union
@@ -10,8 +10,8 @@ import numpy as np
 from astropy.io import fits
 
 from .optimiser import Optimiser
-from ..prox_operator import ProxOp
-from ..ri_measurement_operator.pysrc.measOperator import MeasOp
+from ..prox.prox_op import ProxOp
+from ..operators.base import DistMeasOp
 
 
 class ForwardBackward(Optimiser):
@@ -19,18 +19,17 @@ class ForwardBackward(Optimiser):
     This class implements the forward-backward algorithm.
 
     We here assume the data fidelity term is differentiable and the regularisation term is
-    non-differentiable.
+    non-differentiable. The gradient step uses the distributed measurement operator (all ranks),
+    the model image and the proximal step live on rank 0.
     """
 
     def __init__(
         self,
         meas: torch.Tensor,
-        meas_op: MeasOp,
-        meas_op_precise: Union[MeasOp, None],
+        meas_op: DistMeasOp,
+        meas_op_precise: Union[DistMeasOp, None],
         prox_op: ProxOp,
         im_max_itr: int = 2000,
-        algorithm: str = None,
-        new_heu: bool = False,
         save_pth: str = "results",
         file_prefix: str = "",
         rank: int = None
@@ -39,13 +38,15 @@ class ForwardBackward(Optimiser):
         Initializes the ForwardBackward optimiser.
 
         Args:
-            meas (torch.Tensor): The measurement tensor.
-            meas_op (MeasOp): The measurement operator.
-            meas_op_precise (Union[MeasOp, None]): The precise measurement operator.
+            meas (torch.Tensor): The measurements, in the layout of the measurement operator.
+            meas_op (DistMeasOp): The measurement operator used in the iterations.
+            meas_op_precise (Union[DistMeasOp, None]): The precise measurement operator
+                (dirty image, PSF, residual, step size).
             prox_op (ProxOp): The proximal operator.
             im_max_itr (int, optional): The maximum number of iterations. Defaults to 2000.
             save_pth (str, optional): The path where results will be saved. Defaults to "results".
             file_prefix (str, optional): The prefix of the saving files. Defaults to None.
+            rank (int, optional): Rank of this process. Defaults to None.
         """
         self.rank = rank
         is_root = self.rank == 0
@@ -56,8 +57,6 @@ class ForwardBackward(Optimiser):
         self._start_iter = 0
         self._im_max_itr = im_max_itr
         self._gd_step_size = 1.0
-        self._new_heu = new_heu
-        self._algorithm = algorithm
 
         # timing
         self._t_total = 0.0
@@ -76,10 +75,7 @@ class ForwardBackward(Optimiser):
             self._backward_cuda_timing = True
 
         # save dirty image and psf
-        if self._meas_op.use_ROP:
-            self._meas_bp = self._meas_op_precise.adjoint_op(self._meas)
-        else:
-            self._meas_bp = self._meas_op_precise.adjoint_classical(self._meas)
+        self._meas_bp = self._meas_op_precise.adjoint_op(self._meas)
         if is_root: 
             self._meas_bp = self._meas_bp.to(self._meas_op_precise.get_device())
         
@@ -87,9 +83,6 @@ class ForwardBackward(Optimiser):
         if is_root:
             self._psf_peak = self._psf.max().item()
             print(f"PSF peak value: {self._psf_peak:.6e}")
-        
-        if self._new_heu and is_root:
-            self._meas_bp_max = self._meas_bp.max().item()
         
         if is_root:
             fits.writeto(
@@ -142,17 +135,6 @@ class ForwardBackward(Optimiser):
                 
                 if is_root:
                     res = res - self._meas_bp
-                    if self._new_heu:
-                        # Compute heuristic using cached _meas_bp_max and single GPU-CPU transfer
-                        _cur_heuristic = res.std().item() / self._meas_bp_max
-                        if self._algorithm == "usara":
-                            _threshold = _cur_heuristic / 3.0
-                            self._prox_op.set_noise_floor_level(_threshold) 
-                            self._prox_op.set_soft_thresholding_value(_threshold)
-                        else:
-                            print("WARNING: Not implemented")
-                            return
-
                     x_hat = self._model - self._gd_step_size * res
                     x_hat = x_hat.to(device=self._prox_op.get_device(), dtype=self._prox_op.get_data_type())
 

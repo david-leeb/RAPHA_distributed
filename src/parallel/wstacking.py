@@ -1,3 +1,7 @@
+"""
+w-stacking: choice of the w-planes (k-means on w) and the per-stack NUFFT sub-operators of each rank
+"""
+
 from typing import Tuple, Union
 import torch
 import numpy as np
@@ -5,8 +9,9 @@ import math
 from sklearn.cluster import KMeans
 from threadpoolctl import threadpool_limits
 import os
+import uuid
 
-from src.ri_measurement_operator.pysrc.measOperator.meas_op_nufft_pytorch_finufft import MeasOpPytorchFinufft, SharedNUFFTPlanPair
+from ..operators.nufft import MeasOpPytorchFinufft, SharedNUFFTPlanPair
 
 def get_n_term(
     img_size: Tuple[int, int],
@@ -37,7 +42,14 @@ def get_n_term(
     m_grid = m_grid * dm_grid
     return torch.sqrt(1 - l_grid**2 - m_grid**2).reshape(1, 1, *img_size)
 
+
 def process_device_global(dev, data, param_measop, fov_radians, w_center, vis_exchange, rank=None):
+    """
+    Builds the NUFFT sub-operator and the w-correction image of every w-stack owned by this rank.
+    data holds the w-layout slices of this rank (u_dev, v_dev, nW_dev, nWimag_dev, optionally logf_dev).
+
+    Returns the w_stack_data dict used by WStackNUFFT.
+    """
 
     stack_list = vis_exchange.stack_list
     num_stacks = len(stack_list)
@@ -81,6 +93,7 @@ def process_device_global(dev, data, param_measop, fov_radians, w_center, vis_ex
         individual_plan_indices = {int(round(i * stride)) for i in range(num_plans)}
     
     def _stack_slice(key, i):
+        """Visibilities of local stack i (scalars are shared by all stacks)."""
         x = data[key]
         return x if x.numel() == 1 else x[:, :, vis_exchange.stack_slice(i)]
     
@@ -141,16 +154,22 @@ def _load_wstack_cache(cache_path, w, num_wstacks):
 
 
 def _save_wstack_cache(cache_path, centers, w, num_wstacks):
+    """Writes the w-centres and a fingerprint of the w data."""
     os.makedirs(os.path.dirname(cache_path) or ".", exist_ok=True)
-    tmp_path = cache_path + ".tmp"
+    tmp_path = f"{cache_path}.tmp{uuid.uuid4().hex}"   # unique: concurrent runs do not share it
     with open(tmp_path, "wb") as f:
         np.savez(f, centers=centers, num_wstacks=num_wstacks, n_vis=w.size,
                  w_min=float(w.min()), w_max=float(w.max()))
     os.replace(tmp_path, cache_path)   # atomic: a crashed run never leaves a half-written file
     print(f"INFO: Saved w-stacking centres to {cache_path}.", flush=True)
 
+
 def compute_global_w_stacking(data, param_measop, cache_path=None):
-    
+    """
+    Runs on rank 0 with the full data: number of w-stacks from the field of view and the maximum w,
+    w-centres by k-means on a subset of w (cached on disk), and the stack index of every visibility.
+    Adds fov_radians, num_wstacks, w_center and stack_idx to data.
+    """
     # Compute field of view
     fov_radians = (
         (data["image_pixel_size"] / 3600) * param_measop["img_size"][0] * np.pi / 180,

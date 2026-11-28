@@ -1,5 +1,5 @@
 """
-uSARA algorithm, built on forward-backward algorithm
+uSARA algorithm, built on the distributed forward-backward algorithm
 """
 
 import os
@@ -11,10 +11,9 @@ import numpy as np
 from astropy.io import fits
 
 from .forward_backward_dist import ForwardBackward
-from ..prox_operator import ProxOpSARAPos
-from ..ri_measurement_operator.pysrc.measOperator import MeasOpNUFFT
-from ..ri_measurement_operator.pysrc.measOperator.meas_op_PSF import MeasOpPSF
-from ..utils.gpu_utils import broadcast_object
+from ..prox.prox_op_sara import ProxOpSARAPos
+from ..operators.base import DistMeasOp
+from ..parallel.gpu_utils import broadcast_object
 
 
 class FBSARADist(ForwardBackward):
@@ -23,23 +22,23 @@ class FBSARADist(ForwardBackward):
 
     It handles data fidelity in the forward step and uses SARA prior and
     positivity constrained in the backward step for regularization.
+    With a compressed measurement operator (RAPHA), the residual is also computed and
+    saved with the classical operator at the end.
     """
 
     def __init__(
         self,
         meas: torch.Tensor,
-        meas_op: MeasOpNUFFT,
+        meas_op: DistMeasOp,
         prox_op: ProxOpSARAPos,
         rank: int,
-        use_ROP: bool = False,
-        meas_op_approx: Union[MeasOpPSF, None] = None,
+        meas_op_approx: Union[DistMeasOp, None] = None,
         y_uncompressed: torch.Tensor = None,
         weight_correction: torch.Tensor = None,
         im_min_itr: int = 30,
         im_max_itr: int = 2000,
         im_var_tol: float = 1e-5,
         heu_reg_scale: float = 1.0,
-        new_heu: bool = False,
         im_max_itr_outer: int = 20,
         im_var_tol_outer: float = 1e-4,
         save_pth: str = "results",
@@ -51,9 +50,17 @@ class FBSARADist(ForwardBackward):
         Initializes the uSARA optimiser, which is built on forward-backward algorithm.
 
         Args:
-            meas (torch.Tensor): The measurements to be used in the algorithm.
-            meas_op (MeasOpTkbnRI): The measurement operator.
+            meas (torch.Tensor): The measurements to be used in the algorithm, in the
+                layout of the measurement operator.
+            meas_op (DistMeasOp): The measurement operator (WStackNUFFT or RAPHAOperator).
             prox_op (ProxOpSARAPos): The proximal operator.
+            rank (int): Rank of this process.
+            meas_op_approx (Union[DistMeasOp, None], optional): Approximate operator used in the
+                iterations instead of meas_op. Defaults to None.
+            y_uncompressed (torch.Tensor, optional): The visibilities of this rank (ch-layout),
+                only for a compressed operator, used for the classical residual. Defaults to None.
+            weight_correction (torch.Tensor, optional): The ROP weight correction applied to the
+                data, undone for the classical residual. Defaults to None.
             im_min_itr (int, optional): The minimum number of inner loop iterations.
                 Defaults to 30.
             im_max_itr (int, optional): The maximum number of inner loop iterations.
@@ -77,13 +84,11 @@ class FBSARADist(ForwardBackward):
             meas_op,
             prox_op,
             im_max_itr=im_max_itr * im_max_itr_outer,
-            new_heu=new_heu,
             save_pth=save_pth,
             file_prefix=file_prefix,
             rank=rank
         )
 
-        self._use_ROP = use_ROP
         self._im_max_itr_inner = im_max_itr
         self._im_min_itr = im_min_itr
         self._im_var_tol = im_var_tol
@@ -92,7 +97,6 @@ class FBSARADist(ForwardBackward):
         self._im_var_tol_outer = im_var_tol_outer
         self._reweight_save = reweight_save
         self._verbose = verbose
-        self._new_heu = new_heu
 
         self._heuristic = 1.0
         self._model_prev_re = self._model
@@ -123,38 +127,24 @@ class FBSARADist(ForwardBackward):
             self._gd_step_size = 1.98 / op_norm
 
         # heuristic noise level
-        # self._heuristic = 1 / np.sqrt(2 * self._meas_op_precise.get_op_norm())
-        if self._new_heu:
-            noise = None
-            if is_root:
-                noise = (torch.randn_like(self._meas, dtype=self._meas.dtype, device=self._meas.device) + 1j * torch.randn_like(self._meas, dtype=self._meas.dtype, device=self._meas.device)) / np.sqrt(2)
-            adj = self._meas_op.adjoint_op(noise)
-            if is_root:
-                self._heuristic = (adj / self._meas_op.get_psf().max()).std().item() / self._meas_bp.max().item()
+        # equal to op_norm without image weights (and for compressed operators): no correction
+        op_norm_prime = self._meas_op_precise.get_op_norm_prime()
+        if is_root:
+            self._heuristic = 1 / np.sqrt(2 * op_norm)
+
+            if self._verbose:
+                print(f"INFO: measurement operator norm {op_norm}", flush=True)
+                print(f"INFO: heuristic noise level: {self._heuristic}", flush=True)
+
+            if not np.isclose(np.sqrt(op_norm_prime / op_norm), 1.0):
+                heu_corr_factor = np.sqrt(op_norm_prime / op_norm)
+                self._heuristic *= heu_corr_factor
                 if self._verbose:
                     print(
-                        f"INFO: using Sally's new heuristic",
+                        f"INFO: heuristic noise level after correction: {self._heuristic}, ",
+                        f"corection factor {heu_corr_factor}",
                         flush=True,
                     )
-        else:
-            if not self._use_ROP:
-                op_norm_prime = self._meas_op_precise.get_op_norm_prime()
-            if is_root:
-                self._heuristic = 1 / np.sqrt(2 * op_norm)
-                
-                if self._verbose:
-                    print(f"INFO: measurement operator norm {op_norm}", flush=True)
-                    print(f"INFO: heuristic noise level: {self._heuristic}", flush=True)
-                
-                if not self._use_ROP and not np.isclose(np.sqrt(op_norm_prime / op_norm), 1.0):
-                    heu_corr_factor = np.sqrt(op_norm_prime / op_norm)
-                    self._heuristic *= heu_corr_factor
-                    if self._verbose:
-                        print(
-                            f"INFO: heuristic noise level after correction: {self._heuristic}, ",
-                            f"corection factor {heu_corr_factor}",
-                            flush=True,
-                        )
         
         # if is_root:     
         # set noise floor level in wavelet domain
@@ -195,7 +185,7 @@ class FBSARADist(ForwardBackward):
                     f"INFO: regularization parameter (lambda): {self._heuristic/3.0/self._gd_step_size}"
                 )
                 print(f"INFO: heuristic soft thresholding level: {self._heuristic/3.0}")
-                if isinstance(self._meas_op, MeasOpPSF):
+                if self._meas_op is not self._meas_op_precise:
                     print(
                         "INFO: use approximate measurement operator for reconstruction",
                         flush=True,
@@ -347,7 +337,8 @@ class FBSARADist(ForwardBackward):
 
         This method calculates the residual image, prints information about
         the process if verbose mode is on, and saves the final model and
-        residual images in FITS format.
+        residual images in FITS format. For a compressed operator, the residual
+        computed with the classical operator is saved as well (*_ROP.fits).
         """
         
         is_root = self.rank == 0
@@ -392,24 +383,24 @@ class FBSARADist(ForwardBackward):
             )
         
         # If using ROP, save the residual using the classical measurement operator applied to the ROP output
-        if self._use_ROP:
-            self._meas_op.use_ROP = False
-            
-            # Undo ROP specific weight corrections
-            for sub_ops in self._meas_op._wstack_meas_ops:
-                sub_ops._data_weight /= self._weight_correction
-            self._y_uncompressed /= self._weight_correction
-            
+        if self._meas_op_precise.compressed:
+            meas_op_classical = self._meas_op_precise.visibility_operator()
+
+            # Undo ROP specific weight corrections (restored below)
+            meas_op_classical.scale_data_weight(1 / self._weight_correction)
+            y_classical = self._y_uncompressed / self._weight_correction
+
             if is_root:
-                x_out = torch.from_numpy(self.get_model_image()).to(device=self._meas_op.get_device(), dtype=self._meas_op._dtype)
+                x_out = torch.from_numpy(self.get_model_image()).to(device=meas_op_classical.get_device(), dtype=meas_op_classical.get_data_type())
             else:
-                x_out = torch.zeros(1, 1, *self._meas_op._img_size, device=self._meas_op.device, dtype=self._meas_op._dtype)
-            
-            
-            dirty = self._meas_op.adjoint_classical(self._y_uncompressed)
-            model_bp = self._meas_op.forward_adjoint_op(x_out)
-            psf_classical = self._meas_op.get_psf()
-            
+                x_out = torch.zeros(1, 1, *meas_op_classical.get_img_size(), device=meas_op_classical.device, dtype=meas_op_classical.get_data_type())
+
+            dirty = meas_op_classical.adjoint_op(y_classical)
+            model_bp = meas_op_classical.forward_adjoint_op(x_out)
+            psf_classical = meas_op_classical.get_psf()
+            meas_op_classical.scale_data_weight(self._weight_correction)
+            del y_classical
+
             if is_root:
                 residual = (dirty - model_bp).squeeze().cpu().to(torch.double).numpy()
                 

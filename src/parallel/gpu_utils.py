@@ -1,3 +1,7 @@
+"""
+Helpers for the distributed setup and point-to-point data distribution
+"""
+
 from __future__ import annotations
 
 import os
@@ -16,19 +20,23 @@ def setup_distributed() -> tuple[int, int, torch.device]:
 
 
 def cleanup_distributed() -> None:
+    """Destroy the process group at the end of the run."""
     if dist.is_available() and dist.is_initialized():
         dist.destroy_process_group()
 
 
 def is_root(rank: Optional[int] = None) -> bool:
+    """True on rank 0."""
     return (dist.get_rank() if rank is None else rank) == 0
 
 
 def assign_channels_striped(num_chs: int, world_size: int) -> list[list[int]]:
+    """Channels of every rank: rank r gets r, r + world_size, r + 2 * world_size, ..."""
     return [list(range(i, num_chs, world_size)) for i in range(world_size)]
 
 
 def mem(label: str) -> None:
+    """Print the GPU memory use of this rank (debugging)."""
     rank = dist.get_rank()
     dev = torch.cuda.current_device()
     alloc = torch.cuda.memory_allocated(dev) / 1024**3
@@ -44,16 +52,19 @@ def mem(label: str) -> None:
 
 
 def broadcast_object(obj, src: int = 0):
+    """Broadcast a picklable Python object from rank src; returns it on every rank."""
     box = [obj if dist.get_rank() == src else None]
     dist.broadcast_object_list(box, src=src)
     return box[0]
 
 
 def send_tensor(tensor: torch.Tensor, dst: int) -> None:
+    """Send a tensor to rank dst (the receiver has to know its size)."""
     dist.send(tensor.contiguous(), dst=dst)
  
  
 def recv_tensor(numel: int, dtype: torch.dtype, device: torch.device, src: int) -> torch.Tensor:
+    """Receive a 1D tensor of numel elements from rank src."""
     buf = torch.empty(numel, dtype=dtype, device=device)
     dist.recv(buf, src=src)
     return buf

@@ -12,4 +12,4 @@ nsys profile \
 --cuda-memory-usage=true \
 --output="logs_profiling/nsys_mrop_${RUN_TIME}" \
 --force-overwrite=true \
-torchrun --nproc_per_node=8 run_imager_combined.py -c "config/meerkat_debug.json" >> "$LOG_FILE" 2>&1
+torchrun --nproc_per_node=8 run_imager.py -c "config/meerkat_debug.json" >> "$LOG_FILE" 2>&1

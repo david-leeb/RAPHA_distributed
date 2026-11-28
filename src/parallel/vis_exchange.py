@@ -1,7 +1,11 @@
+"""
+Mapping of visibility vectors between the channel layout (MROP, data) and the w-stack layout (NUFFT)
+"""
+
 import torch
 import torch.distributed as dist
 
-from src.utils.gpu_utils import broadcast_object, send_tensor, recv_tensor
+from .gpu_utils import broadcast_object, send_tensor, recv_tensor
 
 
 def assign_wstacks(n_vis_per_stack, world_size, stack_cost=None):
@@ -103,6 +107,7 @@ class VisExchange:
     """
 
     def __init__(self, send_idx, recv_idx, counts, stack_list, stack_offsets, rank, w_ids=None):
+        """Store the indices and split sizes of this rank (output of plan_vis_exchange)."""
         self.send_idx = send_idx
         self.recv_idx = recv_idx
         self.send_counts = counts[rank].tolist()
@@ -118,9 +123,11 @@ class VisExchange:
         self.send_inv[send_idx] = torch.arange(send_idx.numel(), dtype=send_idx.dtype, device=send_idx.device)
 
     def stack_slice(self, i):
+        """Slice of local stack i in the w-layout vector."""
         return slice(self.stack_offsets[i], self.stack_offsets[i + 1])
 
     def _all_to_all(self, send, n_out, out_counts, in_counts):
+        """Variable-size all-to-all of a (complex) vector; no communication if the layouts coincide."""
         if self.is_local:
             return send
         recv = torch.empty(n_out, dtype=send.dtype, device=send.device)
@@ -132,6 +139,7 @@ class VisExchange:
         return recv
 
     def ch_to_w(self, y_ch):
+        """ch-layout -> w-layout."""
         send = y_ch.view(-1)[self.send_idx]
         recv = self._all_to_all(send, self.N_vis_w, self.recv_counts, self.send_counts)
         y_w = torch.empty_like(recv)
@@ -139,6 +147,7 @@ class VisExchange:
         return y_w.view(1, 1, -1)
 
     def w_to_ch(self, y_w):
+        """w-layout -> ch-layout."""
         send = y_w.view(-1)[self.recv_idx]
         recv = self._all_to_all(send, self.N_vis_ch, self.send_counts, self.recv_counts)
         return recv[self.send_inv].view(1, 1, -1)

@@ -15,6 +15,7 @@ class SharedNUFFTPlanPair:
     w-stack sub-operators on that device — avoids allocating a full oversampled
     FFT grid per w-stack, since every stack targets the same img_size grid."""
     def __init__(self, img_size, dtype, device, eps=1e-3, upsampfac=1.25, gpu_method=2, gpu_kerevalmeth=1):
+        """Create the forward (type 2) and adjoint (type 1) cufinufft plans of this device."""
         
         dtype_meas = torch.complex64 if dtype in (torch.float32, torch.float) else torch.complex128
         
@@ -85,6 +86,18 @@ class MeasOpPytorchFinufft(MeasOpNUFFT):
         :type dtype: torch.dtype, optional
         :param cal_time: Enable to compute each forward and adjoint operator timing, defaults to False
         :type cal_time: bool, optional
+        :param build_plans: If False, only the weights are set up (no cufinufft plans), defaults to True
+        :type build_plans: bool, optional
+        :param shared_plan_pair: Plans shared with other w-stacks of this device; None creates own plans, defaults to None
+        :type shared_plan_pair: SharedNUFFTPlanPair, optional
+        :param eps: cufinufft tolerance, defaults to 1e-3
+        :type eps: float, optional
+        :param upsampfac: cufinufft upsampling factor, defaults to 1.25
+        :type upsampfac: float, optional
+        :param gpu_method: cufinufft spreading method, defaults to 2
+        :type gpu_method: int, optional
+        :param gpu_kerevalmeth: cufinufft kernel evaluation method, defaults to 1
+        :type gpu_kerevalmeth: int, optional
         """
         super().__init__(
             u=u,
@@ -149,6 +162,7 @@ class MeasOpPytorchFinufft(MeasOpNUFFT):
 
     @nvtx.annotate()
     def _GA(self, x: torch.Tensor) -> torch.Tensor:
+        """Forward NUFFT with data weight: image -> visibilities."""
         if self._shared_plan_pair is not None:
             self._shared_plan_pair.plan_fwd.setpts(self._traj[0], self._traj[1])
             y = self._shared_plan_pair.plan_fwd.execute(x.to(self._dtype_meas))
@@ -158,6 +172,7 @@ class MeasOpPytorchFinufft(MeasOpNUFFT):
     
     @nvtx.annotate()
     def _AtGt(self, y: torch.Tensor) -> torch.Tensor:
+        """Adjoint NUFFT with data weight: visibilities -> (complex) image."""
         if self._shared_plan_pair is not None:
             self._shared_plan_pair.plan_adj.setpts(self._traj[0], self._traj[1])
             return self._shared_plan_pair.plan_adj.execute(y * self._data_weight)

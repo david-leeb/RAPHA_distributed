@@ -1,5 +1,6 @@
 """
-Prepare input variables for imager
+Prepare input variables for imager and run it on all GPUs of the node.
+Launch with: torchrun --standalone --nproc_per_node=<number of GPUs> run_imager.py -c <config>
 """
 
 import os
@@ -11,9 +12,9 @@ import argparse
 import json
 import torch
 
-from src.imager_combined import imager
-from src.utils import set_imaging_params_ri
-from src.utils.gpu_utils import setup_distributed, cleanup_distributed
+from src.imager import imager
+from src.utils.imaging_param import set_imaging_params_ri
+from src.parallel.gpu_utils import setup_distributed, cleanup_distributed
 
 def parsing_arguments() -> argparse.Namespace:
     """
@@ -27,11 +28,11 @@ def parsing_arguments() -> argparse.Namespace:
         "-c",
         "--config",
         type=str,
-        default="./config/example.json",
+        default="./config/meerkat_debug.json",
         help="path of the configuration file",
     )
     parser.add_argument(
-        "--src_name", type=str, default=None, help="Initial reg parameter"
+        "--src_name", type=str, default=None, help="name of the target source, used for output filenames"
     )
     parser.add_argument(
         "--data_file", type=str, default=None, help="path of the datafile"
@@ -43,7 +44,7 @@ def parsing_arguments() -> argparse.Namespace:
         "--algorithm",
         type=str,
         default=None,
-        choices=["airi", "cairi", "usara"],
+        choices=["usara"],
         help="imaging algorithm",
     )
     parser.add_argument(
@@ -51,12 +52,6 @@ def parsing_arguments() -> argparse.Namespace:
     )
     parser.add_argument(
         "--im_dim_y", type=int, default=None, help="result vertical image size"
-    )
-    parser.add_argument(
-        "--dnn_shelf_path",
-        type=str,
-        default=None,
-        help="path of the denoiser shelf configuration file",
     )
     parser.add_argument(
         "--im_pixel_size",
@@ -115,24 +110,18 @@ def parsing_parameters(
             if k in param.keys() and v is not None:
                 param[k] = v
 
-    # load general parameters
-    list_keys = ["flag", "weighting", "computing", "nufft", "ROP"]
-    if param["algorithm"] == "airi":
-        list_keys.extend(["airi", "airi_default"])
-    elif param["algorithm"] == "cairi":
-        list_keys.extend(["cairi", "cairi_default"])
-    elif param["algorithm"] == "usara":
+    # load general parameters (sections that are not in the file keep their defaults)
+    list_keys = ["flag", "weighting", "spectral", "computing", "nufft", "ROP"]
+    if param["algorithm"] == "usara":
         list_keys.extend(["usara", "usara_default"])
     else:
         raise NotImplementedError(f"Algorithm {param['algorithm']} not found\n")
     for key in list_keys:
-        if key == "ROP" and key not in json_dict:
+        if key not in json_dict:
             continue
         for k, v in json_dict[key].items():
             if "_comment_" not in k:
                 param[k] = v
-    if input_param is not None and input_param.dnn_shelf_path is not None:
-        param["dnn_shelf_path"] = input_param.dnn_shelf_path
 
     return param
 
