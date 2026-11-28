@@ -119,13 +119,14 @@ The results are saved in `<result_path>/<src_name>/`, with a file prefix giving 
                                                     # (normalised: "*_normalised_residual_dirty_image_ROP.fits")
 ```
 
-On the EIDF GPU service, `run_imager.yml` runs the imager as a Kubernetes job, `launch_interactive.sh` starts an interactive pod (`run_interactive.yml`), and `profile_imager.yml` / `run_profiler.sh` profile a run with Nsight Systems.
+On the EIDF GPU service, the files in `jobs/` are used: `jobs/run_imager.yml` runs the imager as a Kubernetes job (`kubectl create -f jobs/run_imager.yml`), `jobs/launch_interactive.sh` starts an interactive pod (`jobs/run_interactive.yml`), and `jobs/profile_imager.yml` / `jobs/run_profiler.sh` profile a run with Nsight Systems.
 
 ## Code structure
 
 ```
 run_imager.py                 entry point: command line, configuration file, distributed setup
 config/                       configuration files and their description
+jobs/                         Kubernetes jobs (EIDF GPU service) and the Nsight Systems profiling script
 src/
   imager.py                   build_measurement_operator (data -> distributed operator) and imager (uSARA run)
   utils/imaging_param.py      configuration -> parameters of the operator, prox and solver

@@ -9,7 +9,7 @@ import torch.distributed as dist
 import numpy as np
 from astropy.io import fits
 
-from .data.io_combined import load_dataset, loaded_channel_freqs
+from .data.io import load_dataset, loaded_channel_freqs
 from .data.weighting_correction import weighting_correction
 from .operators.solve_epsilon import solve_epsilon_same_aa
 from .operators.wstack_nufft import WStackNUFFT
@@ -29,6 +29,73 @@ torch.backends.cudnn.allow_tf32 = False
 torch.backends.cuda.matmul.allow_tf32 = False
 
 torch.backends.cudnn.benchmark = True
+
+
+def _set_rop_dimensions(data: Dict, param_measop: Dict, param_optimiser: Dict) -> None:
+    """
+    Compute the MROP dimensions (P, M_B, M_K) from the data size (rank 0).
+
+    Fills in Q and B in param_measop["ROP_param"] if they are not given, adds P, M_B, M_K and M,
+    and appends the MROP parameters to param_optimiser["file_prefix"].
+    """
+    if param_measop["ROP_param"]["Q"] is None:
+        assert "Q" in data, "number of anntennas Q is not in data and not provided"
+        param_measop["ROP_param"]["Q"] = int(data["Q"])
+
+    N = int(np.prod(param_measop["img_size"]))
+    K = int(data["nFreqs"])
+    V = int(param_measop["ROP_param"]["Q"] * (param_measop["ROP_param"]["Q"] - 1) // 2)
+
+    if param_measop["ROP_param"]["B"] is None:
+        if "flag" in data and data["flag"] is not None and "B" not in data:
+            data["B"] = data["flag"].shape[-1] / V
+        assert "B" in data, "number of snapshots B is not in data and not provided"
+        param_measop["ROP_param"]["B"] = int(data["B"])
+        print("INFO: B set to ", int(data["B"]))
+
+    B = int(data["B"] / data["nFreqs"])
+    Q = int(param_measop["ROP_param"]["Q"])
+
+    print(f"INFO: Original dimensions: N = {N}, Q = {Q}, K = {K}, B = {B}, N_ratio = {param_measop['ROP_param']['N_ratio']}.")
+    epsilon, P_Q, M_B, M_K = solve_epsilon_same_aa(N, param_measop["ROP_param"]["Q"], B, K, N_ratio=param_measop["ROP_param"]["N_ratio"], n=param_measop["ROP_param"]["epsilon_n"], verbose=True)
+    print(f"INFO: Calculated epsilon for MROP modulation dimensions: {epsilon:.4f} (epsilon = (N / Q^2VK)^(1/4)).")
+
+    param_measop["ROP_param"]["M_K"] = M_K
+    param_measop["ROP_param"]["M_B"] = M_B
+    param_measop["ROP_param"]["P"] = P_Q
+    param_measop["ROP_param"]["M"] = M_K * M_B
+    print(f"INFO: MROP set with P = {param_measop['ROP_param']['P']}, M_K = {param_measop['ROP_param']['M_K']}, M_B = {param_measop['ROP_param']['M_B']}, M = {param_measop['ROP_param']['M']}.")
+    print(f"INFO: P(P-1)/2 * M / N = {P_Q * (P_Q - 1) / 2 * param_measop['ROP_param']['M'] / N:.4f}", flush=True)
+
+    # Add ROP specific parameters to file prefix
+    param_optimiser["file_prefix"] = param_optimiser["file_prefix"] + (
+        "N_ratio_" + str(param_measop["ROP_param"]["N_ratio"]) +
+        "_epsilon_n_" + str(param_measop["ROP_param"]["epsilon_n"]) +
+        "_P_" + str(P_Q) + "_MB_" + str(M_B) + "_MK_" + str(M_K) + "_"
+    )
+
+
+def _apply_spectral_index(data: Dict, param_measop: Dict, data_file: str) -> None:
+    """
+    Power-law sky spectrum (rank 0): the operator predicts x * (nu/nu0)^alpha per channel.
+
+    A fixed spectral index scales the data weights nW; for "auto", log(nu/nu0) per visibility is
+    stored in data["logf"] so that alpha can be fitted after the pilot reconstructions.
+    """
+    freqs = loaded_channel_freqs(data_file, param_measop["freq_num"], param_measop["nfreqs"])
+    assert freqs.size == int(data["nFreqs"]), "channel frequencies do not match the loaded channels"
+    nu0 = float(freqs.mean())
+    counts = np.diff(np.asarray(data["chan_offsets"]))
+    if param_measop["spectral_index"] == "auto":
+        # log(nu/nu0) per visibility; alpha is fitted after short pilot reconstructions
+        data["logf"] = torch.as_tensor(np.repeat(np.log(freqs / nu0), counts), dtype=data["nW"].dtype).view(1, 1, -1)
+        print(f"INFO: power-law sky spectrum, alpha fitted from pilot runs, nu0={nu0 / 1e6:.3f} MHz", flush=True)
+    else:
+        alpha = float(param_measop["spectral_index"])
+        scale = torch.as_tensor(np.repeat((freqs / nu0) ** alpha, counts), dtype=data["nW"].dtype).view(1, 1, -1)
+        data["nW"] = data["nW"] * scale
+        print(f"INFO: power-law sky spectrum alpha={alpha}, nu0={nu0 / 1e6:.3f} MHz "
+              f"(scale {scale.min().item():.3f}..{scale.max().item():.3f})", flush=True)
 
 
 def build_measurement_operator(param_optimiser: Dict, param_measop: Dict, rank: int, world_size: int, device: torch.device):
@@ -83,44 +150,9 @@ def build_measurement_operator(param_optimiser: Dict, param_measop: Dict, rank: 
             device=torch.device("cpu"),
         )
 
-        # Default to no weight correction, only applied for ROP and if flag is set
+        # Default to no weight correction, only applied for ROP
         if use_ROP:
-            if param_measop["ROP_param"]["Q"] is None:
-                assert "Q" in data, "number of anntennas Q is not in data and not provided"
-                param_measop["ROP_param"]["Q"] = int(data["Q"])
-
-            N = int(np.prod(param_measop["img_size"]))
-            K = int(data["nFreqs"])
-            V = int(param_measop["ROP_param"]["Q"] * (param_measop["ROP_param"]["Q"] - 1) // 2)
-
-            if param_measop["ROP_param"]["B"] is None:
-                if "flag" in data and data["flag"] is not None and "B" not in data:
-                    data["B"] = data["flag"].shape[-1] / V
-                assert "B" in data, "number of snapshots B is not in data and not provided"
-                param_measop["ROP_param"]["B"] = int(data["B"])
-                print("INFO: B set to ", int(data["B"]))
-
-            B = int(data["B"] / data["nFreqs"])
-            Q = int(param_measop["ROP_param"]["Q"])
-
-            print(f"INFO: Original dimensions: N = {N}, Q = {Q}, K = {K}, B = {B}, N_ratio = {param_measop['ROP_param']['N_ratio']}.")
-            epsilon, P_Q, M_B, M_K = solve_epsilon_same_aa(N, param_measop["ROP_param"]["Q"], B, K, N_ratio=param_measop["ROP_param"]["N_ratio"], n=param_measop["ROP_param"]["epsilon_n"], verbose=True)
-            print(f"INFO: Calculated epsilon for MROP modulation dimensions: {epsilon:.4f} (epsilon = (N / Q^2VK)^(1/4)).")
-
-            param_measop["ROP_param"]["M_K"] = M_K
-            param_measop["ROP_param"]["M_B"] = M_B
-            param_measop["ROP_param"]["P"] = P_Q
-            param_measop["ROP_param"]["M"] = M_K * M_B
-            print(f"INFO: MROP set with P = {param_measop['ROP_param']['P']}, M_K = {param_measop['ROP_param']['M_K']}, M_B = {param_measop['ROP_param']['M_B']}, M = {param_measop['ROP_param']['M']}.")
-            print(f"INFO: P(P-1)/2 * M / N = {P_Q * (P_Q - 1) / 2 * param_measop['ROP_param']['M'] / N:.4f}", flush=True)
-
-            # Add ROP specific parameters to file prefix
-            param_optimiser["file_prefix"] = param_optimiser["file_prefix"] + (
-                "N_ratio_" + str(param_measop["ROP_param"]["N_ratio"]) +
-                "_epsilon_n_" + str(param_measop["ROP_param"]["epsilon_n"]) +
-                "_P_" + str(P_Q) + "_MB_" + str(M_B) + "_MK_" + str(M_K) + "_"
-            )
-
+            _set_rop_dimensions(data, param_measop, param_optimiser)
             data, weight_corr = weighting_correction(data, param_measop["ROP_param"], rapha=True)
             torch.cuda.empty_cache()
 
@@ -128,20 +160,7 @@ def build_measurement_operator(param_optimiser: Dict, param_measop: Dict, rank: 
 
         # power-law sky spectrum: the operator predicts x * (nu/nu0)^alpha per channel; the data stay unchanged
         if param_measop["spectral_index"] is not None:
-            freqs = loaded_channel_freqs(param_optimiser["data_file"], param_measop["freq_num"], param_measop["nfreqs"])
-            assert freqs.size == int(data["nFreqs"]), "channel frequencies do not match the loaded channels"
-            nu0 = float(freqs.mean())
-            counts = np.diff(np.asarray(data["chan_offsets"]))
-            if param_measop["spectral_index"] == "auto":
-                # log(nu/nu0) per visibility; alpha is fitted after short pilot reconstructions
-                data["logf"] = torch.as_tensor(np.repeat(np.log(freqs / nu0), counts), dtype=data["nW"].dtype).view(1, 1, -1)
-                print(f"INFO: power-law sky spectrum, alpha fitted from pilot runs, nu0={nu0 / 1e6:.3f} MHz", flush=True)
-            else:
-                alpha = float(param_measop["spectral_index"])
-                scale = torch.as_tensor(np.repeat((freqs / nu0) ** alpha, counts), dtype=data["nW"].dtype).view(1, 1, -1)
-                data["nW"] = data["nW"] * scale
-                print(f"INFO: power-law sky spectrum alpha={alpha}, nu0={nu0 / 1e6:.3f} MHz "
-                      f"(scale {scale.min().item():.3f}..{scale.max().item():.3f})", flush=True)
+            _apply_spectral_index(data, param_measop, param_optimiser["data_file"])
 
         cache_path = None
         if param_measop["wstack_cache"]:
@@ -282,12 +301,7 @@ def imager(param_optimiser: Dict, param_measop: Dict, param_proxop: Dict, rank: 
 
     is_root = rank == 0
     if param_measop["nfreqs"] < world_size:
-        print("Warning: Number of channels has to be larger than number of GPUs")  # Optional
-        return
-
-    if param_optimiser["algorithm"] != "usara":
-        print("For now only uSARA is implemented.")
-        return
+        raise ValueError(f"number of channels ({param_measop['nfreqs']}) has to be at least the number of GPUs ({world_size})")
 
     setup = build_measurement_operator(param_optimiser, param_measop, rank, world_size, device)
     meas_op = setup["meas_op"]
@@ -390,12 +404,14 @@ def imager(param_optimiser: Dict, param_measop: Dict, param_proxop: Dict, rank: 
                     f"reconstructed image is {rsnr} dB",
                 )
 
-        free, total = torch.cuda.mem_get_info(device)
-        driver_used = (total - free) / 1024**3
-        torch_reserved = torch.cuda.memory_reserved(device) / 1024**3
-        dist.barrier()
-        print(
-            f"rank={rank} driver_used={driver_used:.2f} GB torch_reserved={torch_reserved:.2f} GB "
-            f"non-torch={driver_used - torch_reserved:.2f} GB",
-            flush=True,
-        )
+        # GPU memory per rank
+        if param_optimiser["verbose"]:
+            free, total = torch.cuda.mem_get_info(device)
+            driver_used = (total - free) / 1024**3
+            torch_reserved = torch.cuda.memory_reserved(device) / 1024**3
+            dist.barrier()
+            print(
+                f"rank={rank} driver_used={driver_used:.2f} GB torch_reserved={torch_reserved:.2f} GB "
+                f"non-torch={driver_used - torch_reserved:.2f} GB",
+                flush=True,
+            )

@@ -6,7 +6,6 @@ import os
 from typing import Union
 from timeit import default_timer as timer
 import torch
-import torch.distributed as dist
 import numpy as np
 from astropy.io import fits
 

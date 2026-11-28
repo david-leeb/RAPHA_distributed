@@ -1,10 +1,8 @@
 from typing import Tuple, List, Union
 import torch
 import numpy as np
-import ptwt
 import nvtx
 import pywt
-import warnings
 import torch.distributed as dist
 
 from .prox_op import ProxOp
@@ -92,7 +90,6 @@ class ProxOpSARAPos(ProxOp):
         else:
             my_bases = list(wl_dict)
         self._wl_dict = [b for b in wl_dict if b in my_bases]   # keep the original order
-        # self._wl_dict = list(wl_dict)
         self._dirac = "dirac" in self._wl_dict
         self._verbose = verbose
         self._weights: WaveletDictCoeff = []
@@ -227,45 +224,6 @@ class ProxOpSARAPos(ProxOp):
         if self._distributed:
             dist.all_reduce(self._norm_l1)     # sum of the local l1 norms
 
-    # def _iteration(self) -> None:
-    #     """
-    #     One prox sub-iteration.
-    #     """
-    #     # Primal update
-    #     self._waverec2_dict_into(self._dual)
-    #     _primal_update_inplace(self._result, self._x_buf, self._recon)
-
-    #     # Accumulate l2 norm
-    #     _compute_norm_l2(self._norm_l2, self._result, self._x_buf)
-
-    #     # Dual update
-    #     self._sfth_dual(self._wavedec2_dict(self._result))
-
-    # def _capture_graph(self) -> None:
-    #     """
-    #     Warm up then capture one call to _iteration() as a CUDA graph.
-    #     """
-        
-    #     dual_backup = self._dual_1d.clone()
-        
-    #     # Warm-up
-    #     for _ in range(3):
-    #         self._iteration()
-
-    #     self._norm_l2.zero_()
-    #     self._norm_l1.zero_()
-    #     torch.cuda.synchronize(self._device)
-
-    #     # Capture
-    #     self._graph = torch.cuda.CUDAGraph()
-    #     with torch.cuda.graph(self._graph):
-    #         self._iteration()
-        
-    #     self._dual_1d.copy_(dual_backup)
-        
-    #     if self._verbose:
-    #         print("  CUDA graph captured.", flush=True)
-
     def _capture_graph(self) -> None:
         """
         Warm up then capture one call to _iteration() as a CUDA graph.
@@ -300,10 +258,6 @@ class ProxOpSARAPos(ProxOp):
         """
         Apply the SARA + positivity proximity operator.
         """
-        # if not self._weights:
-        #     raise RuntimeError("Call update() before __call__() to initialise weights.")
-
-        # self._x_buf.copy_(x)
         if x is not None:
             self._x_buf.copy_(x)
         if self._distributed:
@@ -317,7 +271,6 @@ class ProxOpSARAPos(ProxOp):
         obj_val_prev = -1
         for i in range(self._max_iter):
             with nvtx.annotate("Prox_Subiteration"):
-                # self._graph.replay()
                 self._iteration()
                 obj_val = 0.5 * self._norm_l2.item() + self._sfth_val * self._norm_l1.item()
                 obj_rel_var = abs(obj_val - obj_val_prev) / obj_val
@@ -367,12 +320,6 @@ class ProxOpSARAPos(ProxOp):
         (in place, the captured CUDA graphs stay valid).
         """
         self._dual_1d.zero_()
-
-    def get_l1_norm(self) -> float:
-        """
-        Gets the latest l1 norm.
-        """
-        return self._norm_l1.item()
 
     def set_noise_floor_level(self, wl_noise_floor: float) -> None:
         """

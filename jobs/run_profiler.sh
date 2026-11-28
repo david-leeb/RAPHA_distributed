@@ -1,3 +1,4 @@
+# Profile a run with Nsight Systems. Run from the repository root (inside a pod): bash jobs/run_profiler.sh
 export PATH="$(pwd)/nsys_bin/opt/nvidia/nsight-systems-cli/2026.2.1/target-linux-x64:$PATH"
 mkdir -p logs_profiling
 RUN_TIME=$(date +%Y%m%d_%H%M%S)

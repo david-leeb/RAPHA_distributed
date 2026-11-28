@@ -3,7 +3,7 @@ set -e
 
 # Create the container and capture the job name from the output
 echo "Creating container..."
-CREATE_OUTPUT=$(kubectl create -f run_interactive.yml)
+CREATE_OUTPUT=$(kubectl create -f "$(dirname "$0")/run_interactive.yml")
 echo "$CREATE_OUTPUT"
 JOB_NAME=$(echo "$CREATE_OUTPUT" | grep -oP 'job\.batch/\K\S+(?= created)')
 

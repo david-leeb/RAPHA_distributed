@@ -11,12 +11,13 @@ Thumbs.db
 *~
 
 # General
-logs/
-results*
-data
-experiments
-data_cache
-wstacks
+# (leading / = only the folders in the repository root, e.g. not src/data)
+/logs/
+/results*
+/data
+/experiments
+/data_cache
+/wstacks
 *.log
 *.err
 *.out

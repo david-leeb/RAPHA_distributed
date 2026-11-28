@@ -64,10 +64,6 @@ def process_device_global(dev, data, param_measop, fov_radians, w_center, vis_ex
     if w_center.numel() == 1:
         w_stack_correct = [torch.ones(1, 1, *param_measop["img_size"], dtype=complex_dtype, device=dev) for _ in stack_list]
     else:
-        # w_stack_correct = [
-        #     torch.exp(-2j * torch.pi * w_center[k] * (n_term - 1)) / n_term
-        #     for k in stack_list
-        # ]
         w_stack_correct = [
             (torch.exp(-2j * torch.pi * w_center[k].double() * n_minus_1) / n_term).to(complex_dtype)
             for k in stack_list
