@@ -63,27 +63,6 @@ pip install -r requirements.txt
 
 The code needs at least one NVIDIA GPU. The tested environment is the Docker image `davidleeb24/mrop:v6` (Python 3.12, PyTorch 2.11, cuFINUFFT 2.5, 4 x H100 80 GB).
 
-## Input Files
-### Measurement files
-The data of one observation is a folder (the `data_file` in the configuration) containing:
-
-```python
-  "msSpecs.mat"              # "freqs": frequency of every channel (Hz), "uvw": u, v, w coordinates (in m) of all rows
-  "<name>_data_ch_<n>.mat"   # one file per channel n = 1, 2, ...:
-      "data_I"               # vector; data (Stokes I) of the unflagged rows
-      "weightsNat"           # vector; natural weights (inverse of the noise standard deviation)
-      "flag"                 # vector; True for the rows of uvw that are kept
-      "ant1_flagged", "ant2_flagged", "batches_flagged"   # optional: antennas and snapshot of every kept row
-                                                          # (otherwise derived from "flag", assuming all baselines per snapshot)
-```
-
-Channel files with empty data are skipped. The loaded and concatenated data are cached in `$RAPHA/data_cache/` (one folder per dataset and channel range, refreshed automatically when the size of a `.mat` file changes, so copying or moving the data keeps it valid), and the w-stack centres in `$RAPHA/wstacks/`.
-
-To extract the measurement files from Measurement Set Tables (MS), you can use the utility Python script `$RAPHA/ms2mat/ms2mat.py`. Instructions are provided in the [Readme File](ms2mat/README.md).
-
-### Configuration (parameter) file
-The configuration file is a ``.json`` format file comprising all parameters of a run. The configurations for the MeerKAT and 3C273 data sets are provided in `$RAPHA/config/`. A detailed description about the fields in the configuration file is provided [here](config/README.md).
-
 ## Usage and Examples
 The imager is launched with `torchrun` on all GPUs of the node (the number of GPUs can not exceed the number of channels):
 
